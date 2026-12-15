@@ -56,8 +56,10 @@ class Store:
     # ---------- 文件 ----------
 
     def new_path(self, ext: str = ".png") -> Path:
-        # 随机后缀：同一毫秒内连续生成/截图也不会互相覆盖
-        stamp = f"{int(time.time())}_{int(time.time() * 1000) % 1000}"
+        # 随机后缀：同一毫秒内连续生成/截图也不会互相覆盖；
+        # 秒与毫秒取自同一个时间点，避免跨秒边界拼出不对齐的时间戳
+        now = time.time()
+        stamp = f"{int(now)}_{int(now * 1000) % 1000}"
         return self.out_dir / f"{stamp}_{secrets.token_hex(3)}{ext}"
 
     def cleanup(self):

@@ -12,7 +12,7 @@ index 1e56d42..e7167f0 100644
    }
  }
 diff --git a/README.md b/README.md
-index 960f698..566335d 100644
+index 960f698..177f257 100644
 --- a/README.md
 +++ b/README.md
 @@ -84,7 +84,7 @@ Windows 不再提供内嵌画面，也不启动 6090 推流服务。Win 调试
@@ -41,8 +41,17 @@ index 960f698..566335d 100644
  | vnc_password_enabled | VNC 连接需要密码，默认开；关闭后 5900/6080 无认证，仅限可信内网 |
  | vnc_password | VNC 密码，默认 `iris`，**装好请立刻修改**；设置页以密码框显示，只取前 8 个字符 |
  | vnc_bind | VNC 监听地址，默认 `127.0.0.1` 仅本机；远程面板需改成 `0.0.0.0` |
+@@ -129,7 +131,7 @@ chrome.exe --remote-debugging-port=9222 --user-data-dir="<插件数据目录>\pr
+ | cooldown | 单用户冷却，默认 20 秒 |
+ | daily_limit | 每人每日张数，0 为不限 |
+ | max_refs | 参考图上限 |
+-| headless | 默认 true；仅 Windows 生效。Windows 的 Win 调试默认固定无头，只有点击「打开浏览器」会拉起可见 Chrome。Linux/容器的 VNC 流程始终可见，此开关被忽略 |
++| headless | 默认 true；该配置当前不生效：Linux 强制有头、Windows 后台强制无头；需要可见浏览器请用 Win 调试页打开 |
+ | chromium_path | 默认 `/usr/bin/chromium`；路径无效时自动查找 Chrome、Edge、Playwright Chromium，三者都没有才会启动失败 |
+ | profile_dir | 登录态目录，留空用插件数据目录 |
+ | chat_url | 豆包对话页 |
 diff --git a/_conf_schema.json b/_conf_schema.json
-index e94a3ac..633d0b4 100644
+index e94a3ac..759c6cb 100644
 --- a/_conf_schema.json
 +++ b/_conf_schema.json
 @@ -34,7 +34,7 @@
@@ -59,7 +68,7 @@ index e94a3ac..633d0b4 100644
      "type": "bool",
      "default": true,
 -    "hint": "Windows 的 Win 调试默认固定无头；只有点击面板「打开浏览器」时会拉起可见 Chrome。该开关只影响 Linux/容器的 VNC 相关启动路径"
-+    "hint": "该配置在 Linux/容器上无效：VNC 需要可见窗口，Linux 路径会强制按 false（有头）处理，填什么都不生效。只有 Windows 生效，Windows 后台浏览器默认固定无头，点击面板「打开浏览器」时才会拉起可见 Chrome"
++    "hint": "该配置当前不生效：Linux 强制有头、Windows 后台强制无头；需要可见浏览器请用 Win 调试页打开"
    },
    "chromium_path": {
      "description": "Chromium 可执行文件路径",
@@ -77,7 +86,7 @@ index e94a3ac..633d0b4 100644
      "description": "VNC / Win 调试需要密码",
      "type": "bool",
 diff --git a/dd_doubao.py b/dd_doubao.py
-index 038dc89..f319b98 100644
+index 038dc89..547239f 100644
 --- a/dd_doubao.py
 +++ b/dd_doubao.py
 @@ -163,6 +163,18 @@ class DoubaoWeb:
@@ -124,7 +133,7 @@ index 038dc89..f319b98 100644
  
      async def _drain_sse(self, page) -> list:
          try:
-@@ -826,9 +844,31 @@ class DoubaoWeb:
+@@ -826,9 +844,35 @@ class DoubaoWeb:
                  "() => { const a = window.__ddChunksV2 || []; window.__ddChunksV2 = []; return a; }"
              )
              return chunks or []
@@ -142,22 +151,26 @@ index 038dc89..f319b98 100644
 +            info = await page.evaluate(
 +                "() => ({patched: !!window.__ddSsePatchedV2,"
 +                " streams: window.__ddStreamSeqV2 || 0,"
++                " from: window.__ddCaptureFromV2 || 0,"
 +                " chunks: (window.__ddChunksV2 || []).length})"
 +            )
 +        except Exception as e:
 +            return f"读取失败（{e}）"
 +        if not isinstance(info, dict):
 +            return "未知"
++        # __ddStreamSeqV2 是页面累计流序号，减去本轮起点才是本轮捕获到的流数
++        total = int(info.get("streams") or 0)
++        start = int(info.get("from") or 0)
 +        return (
 +            f"注入={'是' if info.get('patched') else '否'}"
-+            f" 捕获流={info.get('streams')}"
-+            f" 待处理分片={info.get('chunks')}"
++            f" 本轮捕获流={max(0, total - start)}"
++            f" 残留分片={int(info.get('chunks') or 0)}"
 +        )
 +
      async def _generate_stream(self, page, prompt, ratio, refs, epoch):
          def check():
              if epoch != self._generation_epoch:
-@@ -912,8 +952,14 @@ class DoubaoWeb:
+@@ -912,8 +956,14 @@ class DoubaoWeb:
              except Exception:
                  pass
              if got == 0 and self.log:
@@ -174,7 +187,7 @@ index 038dc89..f319b98 100644
                      parser.tail(400).replace("\n", " "),
                  )
          finally:
-@@ -963,7 +1009,11 @@ class DoubaoWeb:
+@@ -963,7 +1013,11 @@ class DoubaoWeb:
      async def _has_input(self, page) -> bool:
          try:
              return bool(await page.evaluate(S.JS_HAS_INPUT))
@@ -187,7 +200,7 @@ index 038dc89..f319b98 100644
              return False
  
      async def _input(self, page):
-@@ -1002,7 +1052,11 @@ class DoubaoWeb:
+@@ -1002,7 +1056,11 @@ class DoubaoWeb:
              files.append({"name": f"ref_{i}.{ext}", "mimeType": mime, "buffer": data})
          try:
              before = await page.locator('[data-testid="attachment-image-card"]').count()
@@ -200,7 +213,7 @@ index 038dc89..f319b98 100644
              before = 0
          try:
              inp = page.locator('input[type="file"]')
-@@ -1028,16 +1082,27 @@ class DoubaoWeb:
+@@ -1028,16 +1086,27 @@ class DoubaoWeb:
                  if await page.locator('[data-testid="attachment-image-card"]').count() > before:
                      await asyncio.sleep(1.0)
                      return
@@ -232,7 +245,7 @@ index 038dc89..f319b98 100644
  
      # ---------- 工具 ----------
 diff --git a/dd_store.py b/dd_store.py
-index 0a3cba0..32afde3 100644
+index 0a3cba0..3e54328 100644
 --- a/dd_store.py
 +++ b/dd_store.py
 @@ -4,6 +4,7 @@
@@ -243,13 +256,15 @@ index 0a3cba0..32afde3 100644
  import time
  from pathlib import Path
  
-@@ -55,7 +56,9 @@ class Store:
+@@ -55,7 +56,11 @@ class Store:
      # ---------- 文件 ----------
  
      def new_path(self, ext: str = ".png") -> Path:
 -        return self.out_dir / f"{int(time.time())}_{int(time.time() * 1000) % 1000}{ext}"
-+        # 随机后缀：同一毫秒内连续生成/截图也不会互相覆盖
-+        stamp = f"{int(time.time())}_{int(time.time() * 1000) % 1000}"
++        # 随机后缀：同一毫秒内连续生成/截图也不会互相覆盖；
++        # 秒与毫秒取自同一个时间点，避免跨秒边界拼出不对齐的时间戳
++        now = time.time()
++        stamp = f"{int(now)}_{int(now * 1000) % 1000}"
 +        return self.out_dir / f"{stamp}_{secrets.token_hex(3)}{ext}"
  
      def cleanup(self):

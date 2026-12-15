@@ -68,7 +68,7 @@
     "description": "无头模式运行浏览器",
     "type": "bool",
     "default": true,
-    "hint": "该配置在 Linux/容器上无效：VNC 需要可见窗口，Linux 路径会强制按 false（有头）处理，填什么都不生效。只有 Windows 生效，Windows 后台浏览器默认固定无头，点击面板「打开浏览器」时才会拉起可见 Chrome"
+    "hint": "该配置当前不生效：Linux 强制有头、Windows 后台强制无头；需要可见浏览器请用 Win 调试页打开"
   },
   "chromium_path": {
     "description": "Chromium 可执行文件路径",

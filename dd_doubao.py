@@ -857,16 +857,20 @@ class DoubaoWeb:
             info = await page.evaluate(
                 "() => ({patched: !!window.__ddSsePatchedV2,"
                 " streams: window.__ddStreamSeqV2 || 0,"
+                " from: window.__ddCaptureFromV2 || 0,"
                 " chunks: (window.__ddChunksV2 || []).length})"
             )
         except Exception as e:
             return f"读取失败（{e}）"
         if not isinstance(info, dict):
             return "未知"
+        # __ddStreamSeqV2 是页面累计流序号，减去本轮起点才是本轮捕获到的流数
+        total = int(info.get("streams") or 0)
+        start = int(info.get("from") or 0)
         return (
             f"注入={'是' if info.get('patched') else '否'}"
-            f" 捕获流={info.get('streams')}"
-            f" 待处理分片={info.get('chunks')}"
+            f" 本轮捕获流={max(0, total - start)}"
+            f" 残留分片={int(info.get('chunks') or 0)}"
         )
 
     async def _generate_stream(self, page, prompt, ratio, refs, epoch):

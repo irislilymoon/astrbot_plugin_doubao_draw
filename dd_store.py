@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 import time
 from pathlib import Path
 
@@ -55,7 +56,9 @@ class Store:
     # ---------- 文件 ----------
 
     def new_path(self, ext: str = ".png") -> Path:
-        return self.out_dir / f"{int(time.time())}_{int(time.time() * 1000) % 1000}{ext}"
+        # 随机后缀：同一毫秒内连续生成/截图也不会互相覆盖
+        stamp = f"{int(time.time())}_{int(time.time() * 1000) % 1000}"
+        return self.out_dir / f"{stamp}_{secrets.token_hex(3)}{ext}"
 
     def cleanup(self):
         now = time.time()

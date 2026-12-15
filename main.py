@@ -180,10 +180,11 @@ class DoubaoDrawPlugin(Star):
             if got == 0:
                 yield event.plain_result(f"生图失败：{e}")
             return
+        finally:
+            self.store.cleanup()
 
         if got == 0:
             yield event.plain_result("这次没有生成出图片，请稍后再试。")
-        self.store.cleanup()
 
     @filter.command("drawlogin")
     async def drawlogin(self, event: AstrMessageEvent):
@@ -795,6 +796,8 @@ class DoubaoDrawPlugin(Star):
             if got == 0:
                 yield event.plain_result(f"生图失败：{e}")
             return
+        finally:
+            self.store.cleanup()
 
         if got == 0:
             yield event.plain_result("这次没有生成出图片，请稍后再试。")
@@ -956,6 +959,10 @@ class DoubaoDrawPlugin(Star):
         return role in ("admin", "owner")
 
     async def terminate(self):
+        # 内存里的临时状态随实例一起丢：参考图缓存、待验证码、Win 页解锁 token
+        self._pending_refs.clear()
+        self._pending_code.clear()
+        self._winvnc_tokens.clear()
         for task in (self._vnc_task, self._watchdog_task, self._llm_switch_task):
             if not task:
                 continue

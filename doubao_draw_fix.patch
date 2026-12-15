@@ -1,0 +1,293 @@
+diff --git a/.astrbot-plugin/i18n/zh-CN.json b/.astrbot-plugin/i18n/zh-CN.json
+index 1e56d42..e7167f0 100644
+--- a/.astrbot-plugin/i18n/zh-CN.json
++++ b/.astrbot-plugin/i18n/zh-CN.json
+@@ -9,7 +9,7 @@
+     },
+     "win": {
+       "title": "Win 调试",
+-      "description": "查看无头浏览器画面并直接操作；需要密码时先解锁。"
++      "description": "在本机拉起可见 Chrome 并直接操作；需要密码时先解锁。"
+     }
+   }
+ }
+diff --git a/README.md b/README.md
+index 960f698..566335d 100644
+--- a/README.md
++++ b/README.md
+@@ -84,7 +84,7 @@ Windows 不再提供内嵌画面，也不启动 6090 推流服务。Win 调试
+ - 点击「打开浏览器」会用插件自己的 profile 拉起 **可见的 Chrome for Testing**，可直接在桌面登录或操作
+ - 不会在进入侧栏、刷新、启动时自动弹窗；只有点击按钮才会拉起
+ - 启用 `vnc_password_enabled` 时，Win 页先要求输入 `vnc_password`，解锁后才启用按钮；token 只存在页面内存，重载插件即失效
+-- 不再监听 6090，没有可直连的内网画面端口；入口只有 6085 面板，受面板登录和插件密码双重限制
++- 不再监听 6090，也没有可直连的内网画面端口；入口只有插件面板里的 Win 调试页，受面板登录和插件密码双重限制
+ - 关闭可见 Chrome 后，插件 watchdog 会恢复后台无头浏览器，保证后续 `/draw` 继续可用
+ - Windows 会自动查找 Chrome、Edge 和 Playwright 自带 Chromium；`chromium_path` 留空或路径无效也能启动
+ - Linux/容器的 VNC 调试页不受影响
+@@ -109,13 +109,15 @@ chrome.exe --remote-debugging-port=9222 --user-data-dir="<插件数据目录>\pr
+ 
+ | 项 | 说明 |
+ |---|---|
++| enabled | 生图总开关，默认开；关闭后 `/draw` 与 LLM 工具都不再生图 |
+ | default_ratio | 默认比例 |
+ | enable_llm_tool | AI 识别是否生图，默认开；关闭后只用 `/draw` |
+ | ai_optimize_prompt | `/draw` 前 AI 优化提示词，默认关 |
+-| timeout | 单次超时，默认 150 秒 |
++| timeout | 单次超时，默认 150 秒；实际等图上限取 min(timeout, no_image_timeout)，默认只有 60 秒 |
+ | no_image_timeout | 等待首张图超时，默认 60 秒 |
+ | compress_for_qq | 大图转 JPEG 再发 QQ，默认开 |
+ | vnc_auto_start | 自动复用/补齐 VNC，默认开 |
++| vnc_check_interval | VNC 兜底检查间隔，默认 15 秒（最小按 5 秒执行） |
+ | vnc_password_enabled | VNC 连接需要密码，默认开；关闭后 5900/6080 无认证，仅限可信内网 |
+ | vnc_password | VNC 密码，默认 `iris`，**装好请立刻修改**；设置页以密码框显示，只取前 8 个字符 |
+ | vnc_bind | VNC 监听地址，默认 `127.0.0.1` 仅本机；远程面板需改成 `0.0.0.0` |
+diff --git a/_conf_schema.json b/_conf_schema.json
+index e94a3ac..633d0b4 100644
+--- a/_conf_schema.json
++++ b/_conf_schema.json
+@@ -34,7 +34,7 @@
+     "description": "单次生成超时（秒）",
+     "type": "int",
+     "default": 150,
+-    "hint": "豆包出图一般 20-60 秒，网络慢可调大"
++    "hint": "实际生效的等图上限是 min(timeout, no_image_timeout)：默认 150 与 60 取小，只有 60 秒。豆包出图一般 20-60 秒，想等更久要同时调大 no_image_timeout"
+   },
+   "no_image_timeout": {
+     "description": "等待首张图的超时（秒）",
+@@ -68,7 +68,7 @@
+     "description": "无头模式运行浏览器",
+     "type": "bool",
+     "default": true,
+-    "hint": "Windows 的 Win 调试默认固定无头；只有点击面板「打开浏览器」时会拉起可见 Chrome。该开关只影响 Linux/容器的 VNC 相关启动路径"
++    "hint": "该配置在 Linux/容器上无效：VNC 需要可见窗口，Linux 路径会强制按 false（有头）处理，填什么都不生效。只有 Windows 生效，Windows 后台浏览器默认固定无头，点击面板「打开浏览器」时才会拉起可见 Chrome"
+   },
+   "chromium_path": {
+     "description": "Chromium 可执行文件路径",
+@@ -105,6 +105,12 @@
+     "default": true,
+     "hint": "已有 Xvfb/x11vnc/noVNC 就复用，缺失时自动拉起"
+   },
++  "vnc_check_interval": {
++    "description": "VNC 兜底检查间隔（秒）",
++    "type": "int",
++    "default": 15,
++    "hint": "后台多久校准一次 Xvfb/x11vnc/noVNC 状态，最小按 5 秒执行"
++  },
+   "vnc_password_enabled": {
+     "description": "VNC / Win 调试需要密码",
+     "type": "bool",
+diff --git a/dd_doubao.py b/dd_doubao.py
+index 038dc89..f319b98 100644
+--- a/dd_doubao.py
++++ b/dd_doubao.py
+@@ -163,6 +163,18 @@ class DoubaoWeb:
+         self.last_debug_shot: str | None = None
+         self._sse_page = None
+         self._generation_epoch = 0
++        # 静默失败日志的节流时间戳：同一原因 60 秒内只打一次，避免页面异常时刷屏
++        self._warn_at: dict[str, float] = {}
++
++    def _warn_once(self, key: str, msg: str, interval: float = 60.0):
++        if not self.log:
++            return
++        now = time.monotonic()
++        last = self._warn_at.get(key)
++        if last is not None and now - last < interval:
++            return
++        self._warn_at[key] = now
++        self.log.warning(msg)
+ 
+     def cancel_generation(self):
+         self._generation_epoch += 1
+@@ -811,14 +823,20 @@ class DoubaoWeb:
+         if page is not self._sse_page:
+             try:
+                 await page.add_init_script(SSE_PATCH_JS)
+-            except Exception:
+-                pass
++            except Exception as e:
++                self._warn_once(
++                    "sse_init_script",
++                    f"[doubao_draw] SSE 注入 init script 失败（不影响本次尝试）：{e}",
++                )
+             self._sse_page = page
+         try:
+             if not await page.evaluate("() => !!window.__ddSsePatchedV2"):
+                 await page.evaluate(SSE_PATCH_JS)
+-        except Exception:
+-            pass
++        except Exception as e:
++            self._warn_once(
++                "sse_inject",
++                f"[doubao_draw] SSE 页面内注入/检测失败，可能抓不到流：{e}",
++            )
+ 
+     async def _drain_sse(self, page) -> list:
+         try:
+@@ -826,9 +844,31 @@ class DoubaoWeb:
+                 "() => { const a = window.__ddChunksV2 || []; window.__ddChunksV2 = []; return a; }"
+             )
+             return chunks or []
+-        except Exception:
++        except Exception as e:
++            self._warn_once(
++                "sse_drain",
++                f"[doubao_draw] 读取 SSE 分片失败（本轮流可能漏图）：{e}",
++            )
+             return []
+ 
++    async def _sse_state(self, page) -> str:
++        """失败日志用：区分「没注入 / 注入了没捕获 / 捕获了没出图」。"""
++        try:
++            info = await page.evaluate(
++                "() => ({patched: !!window.__ddSsePatchedV2,"
++                " streams: window.__ddStreamSeqV2 || 0,"
++                " chunks: (window.__ddChunksV2 || []).length})"
++            )
++        except Exception as e:
++            return f"读取失败（{e}）"
++        if not isinstance(info, dict):
++            return "未知"
++        return (
++            f"注入={'是' if info.get('patched') else '否'}"
++            f" 捕获流={info.get('streams')}"
++            f" 待处理分片={info.get('chunks')}"
++        )
++
+     async def _generate_stream(self, page, prompt, ratio, refs, epoch):
+         def check():
+             if epoch != self._generation_epoch:
+@@ -912,8 +952,14 @@ class DoubaoWeb:
+             except Exception:
+                 pass
+             if got == 0 and self.log:
+-                self.log.info(
+-                    "[doubao_draw] SSE 未解析到图片，尾部数据：%s",
++                try:
++                    url = page.url or ""
++                except Exception:
++                    url = "<读取失败>"
++                self.log.warning(
++                    "[doubao_draw] 本轮没有出图：SSE %s，页面=%s，尾部数据：%s",
++                    await self._sse_state(page),
++                    url,
+                     parser.tail(400).replace("\n", " "),
+                 )
+         finally:
+@@ -963,7 +1009,11 @@ class DoubaoWeb:
+     async def _has_input(self, page) -> bool:
+         try:
+             return bool(await page.evaluate(S.JS_HAS_INPUT))
+-        except Exception:
++        except Exception as e:
++            self._warn_once(
++                "has_input",
++                f"[doubao_draw] 探测输入框失败（会被当成未登录）：{e}",
++            )
+             return False
+ 
+     async def _input(self, page):
+@@ -1002,7 +1052,11 @@ class DoubaoWeb:
+             files.append({"name": f"ref_{i}.{ext}", "mimeType": mime, "buffer": data})
+         try:
+             before = await page.locator('[data-testid="attachment-image-card"]').count()
+-        except Exception:
++        except Exception as e:
++            self._warn_once(
++                "upload_count_before",
++                f"[doubao_draw] 读取上传前附件数量失败，按 0 处理：{e}",
++            )
+             before = 0
+         try:
+             inp = page.locator('input[type="file"]')
+@@ -1028,16 +1082,27 @@ class DoubaoWeb:
+                 if await page.locator('[data-testid="attachment-image-card"]').count() > before:
+                     await asyncio.sleep(1.0)
+                     return
+-            except Exception:
+-                pass
++            except Exception as e:
++                self._warn_once(
++                    "upload_wait_card",
++                    f"[doubao_draw] 等待附件卡片时读取页面失败：{e}",
++                )
+             await asyncio.sleep(0.5)
+         try:
+             n = await page.locator('input[type="file"]').first.evaluate("e => e.files.length")
+-        except Exception:
++        except Exception as e:
++            self._warn_once(
++                "upload_file_count",
++                f"[doubao_draw] 读取已选文件数量失败：{e}",
++            )
+             n = 0
+         if n:
+             await asyncio.sleep(1.5)
+             return
++        self._warn_once(
++            "upload_no_preview",
++            f"[doubao_draw] 参考图没出现附件预览（上传前卡片数={before}）",
++        )
+         raise DoubaoError("参考图上传失败：页面没有出现附件预览")
+ 
+     # ---------- 工具 ----------
+diff --git a/dd_store.py b/dd_store.py
+index 0a3cba0..32afde3 100644
+--- a/dd_store.py
++++ b/dd_store.py
+@@ -4,6 +4,7 @@
+ from __future__ import annotations
+ 
+ import json
++import secrets
+ import time
+ from pathlib import Path
+ 
+@@ -55,7 +56,9 @@ class Store:
+     # ---------- 文件 ----------
+ 
+     def new_path(self, ext: str = ".png") -> Path:
+-        return self.out_dir / f"{int(time.time())}_{int(time.time() * 1000) % 1000}{ext}"
++        # 随机后缀：同一毫秒内连续生成/截图也不会互相覆盖
++        stamp = f"{int(time.time())}_{int(time.time() * 1000) % 1000}"
++        return self.out_dir / f"{stamp}_{secrets.token_hex(3)}{ext}"
+ 
+     def cleanup(self):
+         now = time.time()
+diff --git a/main.py b/main.py
+index 73986f7..0093749 100644
+--- a/main.py
++++ b/main.py
+@@ -180,10 +180,11 @@ class DoubaoDrawPlugin(Star):
+             if got == 0:
+                 yield event.plain_result(f"生图失败：{e}")
+             return
++        finally:
++            self.store.cleanup()
+ 
+         if got == 0:
+             yield event.plain_result("这次没有生成出图片，请稍后再试。")
+-        self.store.cleanup()
+ 
+     @filter.command("drawlogin")
+     async def drawlogin(self, event: AstrMessageEvent):
+@@ -795,6 +796,8 @@ class DoubaoDrawPlugin(Star):
+             if got == 0:
+                 yield event.plain_result(f"生图失败：{e}")
+             return
++        finally:
++            self.store.cleanup()
+ 
+         if got == 0:
+             yield event.plain_result("这次没有生成出图片，请稍后再试。")
+@@ -956,6 +959,10 @@ class DoubaoDrawPlugin(Star):
+         return role in ("admin", "owner")
+ 
+     async def terminate(self):
++        # 内存里的临时状态随实例一起丢：参考图缓存、待验证码、Win 页解锁 token
++        self._pending_refs.clear()
++        self._pending_code.clear()
++        self._winvnc_tokens.clear()
+         for task in (self._vnc_task, self._watchdog_task, self._llm_switch_task):
+             if not task:
+                 continue

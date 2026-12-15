@@ -9,7 +9,7 @@
     },
     "win": {
       "title": "Win 调试",
-      "description": "查看无头浏览器画面并直接操作；需要密码时先解锁。"
+      "description": "在本机拉起可见 Chrome 并直接操作；需要密码时先解锁。"
     }
   }
 }

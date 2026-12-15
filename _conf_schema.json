@@ -34,7 +34,7 @@
     "description": "单次生成超时（秒）",
     "type": "int",
     "default": 150,
-    "hint": "豆包出图一般 20-60 秒，网络慢可调大"
+    "hint": "实际生效的等图上限是 min(timeout, no_image_timeout)：默认 150 与 60 取小，只有 60 秒。豆包出图一般 20-60 秒，想等更久要同时调大 no_image_timeout"
   },
   "no_image_timeout": {
     "description": "等待首张图的超时（秒）",
@@ -68,7 +68,7 @@
     "description": "无头模式运行浏览器",
     "type": "bool",
     "default": true,
-    "hint": "Windows 的 Win 调试默认固定无头；只有点击面板「打开浏览器」时会拉起可见 Chrome。该开关只影响 Linux/容器的 VNC 相关启动路径"
+    "hint": "该配置在 Linux/容器上无效：VNC 需要可见窗口，Linux 路径会强制按 false（有头）处理，填什么都不生效。只有 Windows 生效，Windows 后台浏览器默认固定无头，点击面板「打开浏览器」时才会拉起可见 Chrome"
   },
   "chromium_path": {
     "description": "Chromium 可执行文件路径",
@@ -104,6 +104,12 @@
     "type": "bool",
     "default": true,
     "hint": "已有 Xvfb/x11vnc/noVNC 就复用，缺失时自动拉起"
+  },
+  "vnc_check_interval": {
+    "description": "VNC 兜底检查间隔（秒）",
+    "type": "int",
+    "default": 15,
+    "hint": "后台多久校准一次 Xvfb/x11vnc/noVNC 状态，最小按 5 秒执行"
   },
   "vnc_password_enabled": {
     "description": "VNC / Win 调试需要密码",

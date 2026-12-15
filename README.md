@@ -84,7 +84,7 @@ Windows 不再提供内嵌画面，也不启动 6090 推流服务。Win 调试�
 - 点击「打开浏览器」会用插件自己的 profile 拉起 **可见的 Chrome for Testing**，可直接在桌面登录或操作
 - 不会在进入侧栏、刷新、启动时自动弹窗；只有点击按钮才会拉起
 - 启用 `vnc_password_enabled` 时，Win 页先要求输入 `vnc_password`，解锁后才启用按钮；token 只存在页面内存，重载插件即失效
-- 不再监听 6090，没有可直连的内网画面端口；入口只有 6085 面板，受面板登录和插件密码双重限制
+- 不再监听 6090，也没有可直连的内网画面端口；入口只有插件面板里的 Win 调试页，受面板登录和插件密码双重限制
 - 关闭可见 Chrome 后，插件 watchdog 会恢复后台无头浏览器，保证后续 `/draw` 继续可用
 - Windows 会自动查找 Chrome、Edge 和 Playwright 自带 Chromium；`chromium_path` 留空或路径无效也能启动
 - Linux/容器的 VNC 调试页不受影响
@@ -109,13 +109,15 @@ chrome.exe --remote-debugging-port=9222 --user-data-dir="<插件数据目录>\pr
 
 | 项 | 说明 |
 |---|---|
+| enabled | 生图总开关，默认开；关闭后 `/draw` 与 LLM 工具都不再生图 |
 | default_ratio | 默认比例 |
 | enable_llm_tool | AI 识别是否生图，默认开；关闭后只用 `/draw` |
 | ai_optimize_prompt | `/draw` 前 AI 优化提示词，默认关 |
-| timeout | 单次超时，默认 150 秒 |
+| timeout | 单次超时，默认 150 秒；实际等图上限取 min(timeout, no_image_timeout)，默认只有 60 秒 |
 | no_image_timeout | 等待首张图超时，默认 60 秒 |
 | compress_for_qq | 大图转 JPEG 再发 QQ，默认开 |
 | vnc_auto_start | 自动复用/补齐 VNC，默认开 |
+| vnc_check_interval | VNC 兜底检查间隔，默认 15 秒（最小按 5 秒执行） |
 | vnc_password_enabled | VNC 连接需要密码，默认开；关闭后 5900/6080 无认证，仅限可信内网 |
 | vnc_password | VNC 密码，默认 `iris`，**装好请立刻修改**；设置页以密码框显示，只取前 8 个字符 |
 | vnc_bind | VNC 监听地址，默认 `127.0.0.1` 仅本机；远程面板需改成 `0.0.0.0` |

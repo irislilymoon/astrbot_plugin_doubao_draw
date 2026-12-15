@@ -163,6 +163,18 @@ class DoubaoWeb:
         self.last_debug_shot: str | None = None
         self._sse_page = None
         self._generation_epoch = 0
+        # 静默失败日志的节流时间戳：同一原因 60 秒内只打一次，避免页面异常时刷屏
+        self._warn_at: dict[str, float] = {}
+
+    def _warn_once(self, key: str, msg: str, interval: float = 60.0):
+        if not self.log:
+            return
+        now = time.monotonic()
+        last = self._warn_at.get(key)
+        if last is not None and now - last < interval:
+            return
+        self._warn_at[key] = now
+        self.log.warning(msg)
 
     def cancel_generation(self):
         self._generation_epoch += 1
@@ -811,14 +823,20 @@ class DoubaoWeb:
         if page is not self._sse_page:
             try:
                 await page.add_init_script(SSE_PATCH_JS)
-            except Exception:
-                pass
+            except Exception as e:
+                self._warn_once(
+                    "sse_init_script",
+                    f"[doubao_draw] SSE 注入 init script 失败（不影响本次尝试）：{e}",
+                )
             self._sse_page = page
         try:
             if not await page.evaluate("() => !!window.__ddSsePatchedV2"):
                 await page.evaluate(SSE_PATCH_JS)
-        except Exception:
-            pass
+        except Exception as e:
+            self._warn_once(
+                "sse_inject",
+                f"[doubao_draw] SSE 页面内注入/检测失败，可能抓不到流：{e}",
+            )
 
     async def _drain_sse(self, page) -> list:
         try:
@@ -826,8 +844,30 @@ class DoubaoWeb:
                 "() => { const a = window.__ddChunksV2 || []; window.__ddChunksV2 = []; return a; }"
             )
             return chunks or []
-        except Exception:
+        except Exception as e:
+            self._warn_once(
+                "sse_drain",
+                f"[doubao_draw] 读取 SSE 分片失败（本轮流可能漏图）：{e}",
+            )
             return []
+
+    async def _sse_state(self, page) -> str:
+        """失败日志用：区分「没注入 / 注入了没捕获 / 捕获了没出图」。"""
+        try:
+            info = await page.evaluate(
+                "() => ({patched: !!window.__ddSsePatchedV2,"
+                " streams: window.__ddStreamSeqV2 || 0,"
+                " chunks: (window.__ddChunksV2 || []).length})"
+            )
+        except Exception as e:
+            return f"读取失败（{e}）"
+        if not isinstance(info, dict):
+            return "未知"
+        return (
+            f"注入={'是' if info.get('patched') else '否'}"
+            f" 捕获流={info.get('streams')}"
+            f" 待处理分片={info.get('chunks')}"
+        )
 
     async def _generate_stream(self, page, prompt, ratio, refs, epoch):
         def check():
@@ -912,8 +952,14 @@ class DoubaoWeb:
             except Exception:
                 pass
             if got == 0 and self.log:
-                self.log.info(
-                    "[doubao_draw] SSE 未解析到图片，尾部数据：%s",
+                try:
+                    url = page.url or ""
+                except Exception:
+                    url = "<读取失败>"
+                self.log.warning(
+                    "[doubao_draw] 本轮没有出图：SSE %s，页面=%s，尾部数据：%s",
+                    await self._sse_state(page),
+                    url,
                     parser.tail(400).replace("\n", " "),
                 )
         finally:
@@ -963,7 +1009,11 @@ class DoubaoWeb:
     async def _has_input(self, page) -> bool:
         try:
             return bool(await page.evaluate(S.JS_HAS_INPUT))
-        except Exception:
+        except Exception as e:
+            self._warn_once(
+                "has_input",
+                f"[doubao_draw] 探测输入框失败（会被当成未登录）：{e}",
+            )
             return False
 
     async def _input(self, page):
@@ -1002,7 +1052,11 @@ class DoubaoWeb:
             files.append({"name": f"ref_{i}.{ext}", "mimeType": mime, "buffer": data})
         try:
             before = await page.locator('[data-testid="attachment-image-card"]').count()
-        except Exception:
+        except Exception as e:
+            self._warn_once(
+                "upload_count_before",
+                f"[doubao_draw] 读取上传前附件数量失败，按 0 处理：{e}",
+            )
             before = 0
         try:
             inp = page.locator('input[type="file"]')
@@ -1028,16 +1082,27 @@ class DoubaoWeb:
                 if await page.locator('[data-testid="attachment-image-card"]').count() > before:
                     await asyncio.sleep(1.0)
                     return
-            except Exception:
-                pass
+            except Exception as e:
+                self._warn_once(
+                    "upload_wait_card",
+                    f"[doubao_draw] 等待附件卡片时读取页面失败：{e}",
+                )
             await asyncio.sleep(0.5)
         try:
             n = await page.locator('input[type="file"]').first.evaluate("e => e.files.length")
-        except Exception:
+        except Exception as e:
+            self._warn_once(
+                "upload_file_count",
+                f"[doubao_draw] 读取已选文件数量失败：{e}",
+            )
             n = 0
         if n:
             await asyncio.sleep(1.5)
             return
+        self._warn_once(
+            "upload_no_preview",
+            f"[doubao_draw] 参考图没出现附件预览（上传前卡片数={before}）",
+        )
         raise DoubaoError("参考图上传失败：页面没有出现附件预览")
 
     # ---------- 工具 ----------
